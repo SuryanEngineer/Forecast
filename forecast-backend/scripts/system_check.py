@@ -691,6 +691,8 @@ def check_book_price_and_retention(ctx: dict) -> None:
         check("an untraded player lists at its IPO price", r.status_code == 200 and Decimal(str(r.json()["last_price"])) == Decimal("10"), r.text)
         o = order_service.place_limit_order(db, ctx["carl"], pid, OrderSide.BUY, Decimal("12.00"), 12)  # $144 of resting demand above the price
         db.commit()
+        from app.core import ttl_cache as _tc  # the API caches a player's page for a few seconds; this check changed the book directly
+        _tc.clear()
         r = client.get(f"/api/v1/markets/{pid}")
         with_bid = Decimal(str(r.json()["last_price"]))
         check("a resting bid above the price lifts the listed price a little, never past the bid", Decimal("10") < with_bid < Decimal("12"), r.text)
@@ -726,16 +728,19 @@ def check_book_price_and_retention(ctx: dict) -> None:
         db.add(snap)
         db.commit()
         _vs._LAST_TRADE_CACHE["at"] = 0.0
+        _tc.clear()
         m2 = client.get(f"/api/v1/markets/{pid}").json()
         check("a last trade above the Buy price lists at the Buy price", Decimal(str(m2["last_price"])) == Decimal(str(m2["buy_price"])), str(m2))
         snap.price = Decimal("0.60")
         db.commit()
         _vs._LAST_TRADE_CACHE["at"] = 0.0
+        _tc.clear()
         m3 = client.get(f"/api/v1/markets/{pid}").json()
         check("a last trade below the Sell price lists at the Sell price", Decimal(str(m3["last_price"])) == Decimal(str(m3["sell_price"])), str(m3))
         db.delete(snap)
         db.commit()
         _vs._LAST_TRADE_CACHE["at"] = 0.0
+        _tc.clear()
         from app.engine import market_policy as _mp
         check("the minimum share price is $0.50", _mp.MIN_PRICE == Decimal("0.50"))
 

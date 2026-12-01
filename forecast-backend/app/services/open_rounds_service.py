@@ -128,9 +128,7 @@ def list_open_rounds(db: Session, force: bool = False, cache_only: bool = False)
     and never wait on Osirion. Without it (internal callers), a missing or very old list is computed once and shared."""
     rows, age = _OPEN_ROUNDS["rows"], time.monotonic() - _OPEN_ROUNDS["t"]
     if not force and rows is not None and (cache_only or age < LIST_CACHE_SECONDS * 3):
-        return rows
-    if cache_only:
-        return []
+        return rows  # stored by the background sync; a page request never waits on Osirion once something is stored
 
     def build() -> list[dict]:
         refresh_open_rounds(db)
@@ -179,7 +177,7 @@ class Busy(Exception):
 
 
 def _find_round(db: Session, lb: str, lw: str) -> dict:
-    for r in list_open_rounds(db):
+    for r in list_open_rounds(db, cache_only=True):
         if r["leaderboard_event_id"] == lb and r["leaderboard_event_window_id"] == lw:
             return r
     raise RoundNotFound("That open round is not available.")
@@ -267,7 +265,7 @@ def index_pass(db: Session) -> dict:
         now = datetime.now(timezone.utc)
         recent = now - timedelta(days=INDEX_DAYS)
         finished = [
-            r for r in list_open_rounds(db)
+            r for r in list_open_rounds(db, cache_only=True)
             if r["status"] == "finished" and (_aware(r["end_time"]) is None or _aware(r["end_time"]) >= recent)
         ][:INDEX_MAX_ROUNDS]
         keep = {(r["leaderboard_event_id"], r["leaderboard_event_window_id"]) for r in finished}

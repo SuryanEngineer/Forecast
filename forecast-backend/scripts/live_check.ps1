@@ -58,10 +58,10 @@ $m = Hit "$Api/api/v1/markets?page=1&page_size=5"
 if ($m.Status -eq 200) {
   $items = ($m.Body | ConvertFrom-Json).items
   if ($items.Count -gt 0) {
-    $pid = $items[0].player_id
-    if (-not $pid) { $pid = $items[0].id }
-    foreach ($p in @("/api/v1/markets/$pid", "/api/v1/markets/$pid/book", "/api/v1/markets/$pid/quote?side=buy&quantity=1", "/api/v1/markets/$pid/price-history", "/api/v1/tournaments/players/$pid/tournaments")) {
-      Row $p.Replace($pid, "{player}") (Hit "$Api$p") @(200) 2500
+    $playerId = $items[0].player_id
+    if (-not $playerId) { $playerId = $items[0].id }
+    foreach ($p in @("/api/v1/markets/$playerId", "/api/v1/markets/$playerId/book", "/api/v1/markets/$playerId/quote?side=buy&quantity=1", "/api/v1/markets/$playerId/price-history", "/api/v1/tournaments/players/$playerId/tournaments")) {
+      Row $p.Replace($playerId, "{player}") (Hit "$Api$p") @(200) 2500
     }
   } else { "FAIL market list is empty"; $script:fails++ }
 }
@@ -85,8 +85,8 @@ if ($t.Status -eq 200) {
 
 "`n=== 5. Safety: things that must be refused ==="
 Row "/api/v1/admin/users (no token) -> 401/403" (Hit "$Api/api/v1/admin/users") @(401, 403, 404, 405)
-Row "/api/v1/wallet (no token) -> 401/403" (Hit "$Api/api/v1/wallet") @(401, 403)
-Row "/api/v1/orders (no token) -> 401/403" (Hit "$Api/api/v1/orders") @(401, 403, 405)
+Row "/api/v1/wallet/me (no token) -> 401/403" (Hit "$Api/api/v1/wallet/me") @(401, 403)
+Row "/api/v1/orders/me (no token) -> 401/403" (Hit "$Api/api/v1/orders/me") @(401, 403, 405)
 Row "/api/v1/markets/not-a-uuid -> 422/404" (Hit "$Api/api/v1/markets/not-a-uuid") @(404, 422)
 Row "/docs (should not be open in production?)" (Hit "$Api/docs") @(200, 404)
 

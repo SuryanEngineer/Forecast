@@ -1866,12 +1866,12 @@ def list_announced_events(db: Session, force: bool = False, cache_only: bool = F
     One row per edition. Cached for 15 minutes so the public
     calendar never hammers Osirion; any Osirion error returns whatever was cached.
 
-    `cache_only=True` is what page requests use: it NEVER calls Osirion, it returns whatever the background sync last stored
-    (the sync loop refreshes it with force=True, see app/main.py), so no visitor waits on Osirion."""
+    `cache_only=True` is what page requests use: once anything is stored (the background sync refreshes it with force=True, see
+    app/main.py) it NEVER calls Osirion. Only right after a restart, before the first refresh, the first request loads it once."""
     import time as _time
 
-    if cache_only:
-        return _ANNOUNCED_CACHE["rows"] or []
+    if cache_only and _ANNOUNCED_CACHE["t"]:
+        return _ANNOUNCED_CACHE["rows"] or []  # filled by the background sync (or an earlier request); never waits on Osirion
     now_m = _time.monotonic()
     if not force and _ANNOUNCED_CACHE["rows"] is not None and _ANNOUNCED_CACHE["t"] and now_m - _ANNOUNCED_CACHE["t"] < ANNOUNCED_CACHE_SECONDS:
         return _ANNOUNCED_CACHE["rows"]
