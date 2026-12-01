@@ -707,6 +707,7 @@ def check_book_price_and_retention(ctx: dict) -> None:
         order_service.cancel_order(db, ctx["carl"], o.id)
         order_service.cancel_order(db, ctx["carl"], tiny.id)
         db.commit()
+        _tc.clear()
         r = client.get(f"/api/v1/markets/{pid}")
         check("cancelling the bids leaves the price where it was", Decimal(str(r.json()["last_price"])) == Decimal("10"), r.text)
         m = r.json()
