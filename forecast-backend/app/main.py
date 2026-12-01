@@ -253,6 +253,13 @@ def _release_lease_once() -> None:
 async def lifespan(app: FastAPI):
     tasks: list[asyncio.Task] = []
 
+    if settings.ENV.lower() == "production" and not settings.DEMO_MODE:
+        if settings.JWT_SECRET_KEY.startswith("CHANGE_ME") or len(settings.JWT_SECRET_KEY) < 24:
+            # Anyone could forge a login token for any account (including admin) with the public default secret.
+            raise RuntimeError("Refusing to start: JWT_SECRET_KEY is the insecure default or too short. Set a long random value.")
+        if settings.CORS_ORIGINS.strip() == "*":
+            logging.getLogger("forecast.config").warning("CORS_ORIGINS is '*': set it to the website's URL so other sites can't call the API.")
+
     try:
         from app.services import email_service
 

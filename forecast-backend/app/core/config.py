@@ -104,6 +104,8 @@ class Settings(BaseSettings):
     EMAIL_CODE_MAX_PER_HOUR: int = 6
     # Backstop across ALL accounts: "send me a reset code" requests allowed per client IP per 10 minutes (0 = off).
     PASSWORD_RESET_MAX_PER_IP_10MIN: int = 10
+    # New accounts allowed per client IP per hour (0 = off). Generous enough for a household / school / event Wi-Fi.
+    REGISTER_MAX_PER_IP_HOUR: int = 12
     # Login protection
     LOGIN_MAX_FAILED_ATTEMPTS: int = 8
     LOGIN_LOCKOUT_MINUTES: int = 15

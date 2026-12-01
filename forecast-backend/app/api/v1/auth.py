@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.config import settings
-from app.core.ip_throttle import password_reset_limiter
+from app.core.ip_throttle import password_reset_limiter, register_limiter
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.session import get_db
 from app.models.user import User, UserRole
@@ -61,6 +61,9 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You must accept the Terms of Service and Privacy Policy.")
     if account_service.email_in_use(db, email):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+    client_ip, _ua = _client(request)
+    if client_ip and not register_limiter.allow(client_ip, settings.REGISTER_MAX_PER_IP_HOUR, 3600):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many accounts were created from your network recently. Please try again later.")
     try:
         account_service.validate_password(payload.password, email)
         display_name = account_service.validate_display_name(db, payload.display_name)

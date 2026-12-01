@@ -64,6 +64,14 @@ def cached_call(key: Hashable, seconds: float, compute: Callable[[], Any]) -> An
             ev.set()
 
 
+def invalidate_player(player_id: Any) -> None:
+    """Drops the cached per-player pages (price, order book, chart) right after a trade or order change, so the person who just
+    acted sees the result immediately instead of the previous few-seconds-old copy. Keys look like ("market-one", player_id, ...)."""
+    with _lock:
+        for k in [k for k in _store if isinstance(k, tuple) and len(k) > 1 and k[1] == player_id]:
+            _store.pop(k, None)
+
+
 def clear() -> None:
     with _lock:
         _store.clear()

@@ -44,3 +44,6 @@ class SlidingWindowLimiter:
 
 # "Send me a password-reset code" requests, per client IP.
 password_reset_limiter = SlidingWindowLimiter()
+
+# New accounts, per client IP (every account starts with fantasy cash, so unlimited sign-ups would let one person mint it).
+register_limiter = SlidingWindowLimiter()

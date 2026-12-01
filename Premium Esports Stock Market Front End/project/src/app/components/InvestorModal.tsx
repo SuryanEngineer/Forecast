@@ -34,8 +34,6 @@ export function InvestorModal({ investor, onClose, onViewPlayer }: Props) {
     return acc;
   }, []);
 
-  const totalVal = enriched.reduce((s, h) => s + h.currentVal, 0);
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 modal-overlay"

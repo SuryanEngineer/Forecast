@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.ttl_cache import invalidate_player
 from app.db.session import get_db
 from app.models.order import Order, Trade
 from app.models.user import User
@@ -28,6 +29,7 @@ def place_limit_order(payload: LimitOrderRequest, user: User = Depends(get_curre
             expires_in_minutes=payload.expires_in_minutes,
         )
         db.commit()
+        invalidate_player(payload.player_id)
     except ServiceError as exc:
         db.rollback()
         raise _to_http_error(exc)
@@ -44,6 +46,7 @@ def place_quick_order(payload: QuickOrderRequest, user: User = Depends(get_curre
     try:
         order = order_service.place_quick_order(db, user.id, payload.player_id, payload.side, payload.quantity)
         db.commit()
+        invalidate_player(payload.player_id)
     except ServiceError as exc:
         db.rollback()
         raise _to_http_error(exc)
@@ -54,7 +57,9 @@ def place_quick_order(payload: QuickOrderRequest, user: User = Depends(get_curre
 def cancel_order(order_id: uuid.UUID, user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> OrderResponse:
     try:
         order = order_service.cancel_order(db, user.id, order_id)
+        pid = order.player_id
         db.commit()
+        invalidate_player(pid)
     except ServiceError as exc:
         db.rollback()
         raise _to_http_error(exc)
@@ -66,7 +71,9 @@ def change_order_price(order_id: uuid.UUID, payload: ModifyOrderPriceRequest, us
     """Change a resting limit order's price in place (the old order is replaced by a new one for the remaining quantity)."""
     try:
         order = order_service.modify_order_price(db, user.id, order_id, payload.price)
+        pid = order.player_id
         db.commit()
+        invalidate_player(pid)
     except ServiceError as exc:
         db.rollback()
         raise _to_http_error(exc)

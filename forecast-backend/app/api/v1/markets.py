@@ -108,23 +108,28 @@ def get_markets_by_ids(
 
 @router.get("/{player_id}", response_model=MarketSnapshotResponse)
 def get_market(player_id: uuid.UUID, db: Session = Depends(get_db)) -> MarketSnapshotResponse:
-    player = db.get(Player, player_id)
-    if player is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found")
-    return market_data_service.get_market_snapshot(db, player)
+    def compute() -> MarketSnapshotResponse:
+        player = db.get(Player, player_id)
+        if player is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found")
+        return market_data_service.get_market_snapshot(db, player)
+
+    return cached_call(("market-one", player_id), 3, compute)  # same for everyone; a crowd on one player costs one query set per 3 s
 
 
 @router.get("/{player_id}/book", response_model=OrderBookResponse)
 def get_order_book(player_id: uuid.UUID, depth: int = Query(8, ge=1, le=25), db: Session = Depends(get_db)) -> OrderBookResponse:
     """Resting buy / sell orders for one player, aggregated by price. The listed price is the last trade pulled into the
     best bid / best ask (see book_price_service)."""
-    depth_limit = depth
-    player = db.get(Player, player_id)
-    if player is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found")
-    book = book_price_service.book_levels(db, player_id, depth)
-    book["last_trade"] = market_data_service._last_price(db, player)
-    return OrderBookResponse(**book)
+    def compute() -> OrderBookResponse:
+        player = db.get(Player, player_id)
+        if player is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Player not found")
+        book = book_price_service.book_levels(db, player_id, depth)
+        book["last_trade"] = market_data_service._last_price(db, player)
+        return OrderBookResponse(**book)
+
+    return cached_call(("market-book", player_id, depth), 2, compute)
 
 
 @router.get("/{player_id}/quote", response_model=QuickQuoteResponse)
@@ -146,11 +151,11 @@ def get_quick_quote(
 @router.get("/{player_id}/price-history", response_model=list[PriceHistoryPointResponse])
 def get_price_history(
     player_id: uuid.UUID,
-    limit: int = 200,
+    limit: int = Query(200, ge=1, le=1000),
     range: str | None = Query(None, description="1d | 1w | 1m | all -- time-ranged, chart-ready history (one point per trade, with the opening price carried in)."),
     db: Session = Depends(get_db),
 ) -> list[PriceHistoryPointResponse]:
     if range is not None:
         key = range.lower() if range.lower() in {"1d", "1w", "1m", "all"} else "all"
-        return market_data_service.get_price_history_range(db, player_id, key)
-    return market_data_service.get_price_history(db, player_id, limit=min(limit, 1000))
+        return cached_call(("price-history", player_id, key), 10, lambda: market_data_service.get_price_history_range(db, player_id, key))
+    return cached_call(("price-history", player_id, "n", limit), 10, lambda: market_data_service.get_price_history(db, player_id, limit=limit))
