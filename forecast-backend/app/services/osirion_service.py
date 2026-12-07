@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -1297,7 +1298,15 @@ def plan_windows(db: Session, windows: list[AvailableWindow], *, strict_set_lobb
                 skip("unclassified", len(cluster))
                 continue
             if ttype == TournamentType.PERFORMANCE_EVAL:
-                skip("performance_eval", len(cluster))  # Performance Evaluation cups are not auto-tracked
+                # Each cash-paying cup is its own tournament (same selection as scripts/retro_performance_evals.py). The
+                # set-lobby size check happens in sync_tournament (performance_eval.lobby_is_acceptable).
+                for w in cluster:
+                    if not w.has_cash_payout:
+                        skip("no_cash")
+                    elif not _in_tracking_region_scope(ttype, w.regions):
+                        skip("region")
+                    else:
+                        planned.append(PlannedWindow(w, ttype, [w], None))
                 continue
             if not _in_tracking_region_scope(ttype, first.regions):
                 skip("region", len(cluster))
@@ -1381,6 +1390,9 @@ class AutoTrackResult:
     errors: list[str] = field(default_factory=list)
 
 
+_AUTO_TRACK_HISTORY: dict = {"t": -1e9}  # monotonic time of the last auto-track pass that read the historic listing
+
+
 def auto_track_new_tournaments(db: Session) -> AutoTrackResult:
     """Runs once per background sync pass (see app/main.py's
     _osirion_sync_loop, gated on settings.OSIRION_AUTO_TRACK_ENABLED):
@@ -1449,7 +1461,17 @@ def auto_track_new_tournaments(db: Session) -> AutoTrackResult:
     """
     result = AutoTrackResult()
     try:
-        windows = list_available_windows()
+        # Osirion's default listing can omit a region's recent windows (NAE only appeared with history on), so every ~10
+        # minutes the pass also reads the historic listing; the 45 s passes in between use the light one.
+        now_m = time.monotonic()
+        with_history = now_m - _AUTO_TRACK_HISTORY["t"] > 600
+        windows = list_available_windows(include_historic_data=with_history)
+        if with_history:
+            _AUTO_TRACK_HISTORY["t"] = now_m
+            # History is only to catch recent windows the light listing missed, never to re-add old events (that is
+            # what the retro / backfill scripts are for): keep windows that ended in the last 3 days or are still ahead.
+            floor = datetime.now(timezone.utc) - timedelta(days=3)
+            windows = [w for w in windows if (w.end_time or w.begin_time) is None or (w.end_time or w.begin_time) >= floor]
     except OsirionApiError as exc:
         result.errors.append(str(exc))
         return result

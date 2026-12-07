@@ -67,6 +67,32 @@ def main() -> None:
         print(f"\n  not tracked yet: {missing_future} current/upcoming (the sync loop adds these within about a minute of a deploy), "
               f"{missing_past} already finished (add with: python scripts\\track_missing_finals.py)")
 
+        print("\n== Why each family is or is not tracked (one sample window per family) ==")
+        from app.services import tournament_classification_service as _tcs
+        from app.engine import tracking_policy as _tp
+        planned_events = {p.window.event_id for p in planned}
+        for k, v in sorted(fam.items()):
+            w = sorted(v, key=lambda x: x.begin_time or datetime.max.replace(tzinfo=timezone.utc))[0]
+            if w.is_zero_build:
+                why = "Zero Build (never tracked)"
+            elif w.event_id in planned_events:
+                why = "TRACKED"
+            else:
+                ttype = _tcs.classify(db, w.classification_text)
+                if _tp.is_hidden_family(w.classification_text):
+                    why = "hidden family (removed on purpose)"
+                elif ttype is None:
+                    why = "NO CLASSIFICATION RULE matches this name"
+                elif ttype.value == "performance_eval" and not any(x.has_cash_payout for x in v):
+                    why = "Performance Evaluation, no cash payout published yet"
+                elif not any(x.has_cash_payout for x in v):
+                    why = "no cash payout published"
+                else:
+                    why = f"classified {ttype.value}, but not planned (lobby / edition rules)"
+            cash = [x.top_cash_amount for x in v if x.has_cash_payout]
+            print(f"  {k[:46]:46} -> {why}")
+            print(f"      name: {w.display_name[:60]} | top cash: {max(cash) if cash else 0} | text: {w.classification_text[:90]!r}")
+
         print(f"\n== {region} tournaments in the database ==")
         rows = db.query(Tournament).filter(Tournament.region == region).order_by(Tournament.start_time).all()
         for t in rows:
