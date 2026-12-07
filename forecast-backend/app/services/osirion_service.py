@@ -79,7 +79,10 @@ logger = logging.getLogger("forecast.osirion")
 # later by just adding more codes here (these match the exact strings
 # Osirion returns in a window's `regions` list, and the same codes used by
 # economic_params_service.DEFAULT_REGION_MULTIPLIERS).
-ALLOWED_TRACKING_REGIONS: set[str] = {"NAC", "EU"}
+# NAE (North America East) is listed too: Osirion currently files North America East events under "NAC" (a region=NAE
+# listing returns the same events), so NAE adds no extra data today, but if Osirion ever tags events "NAE" they are tracked
+# automatically. Duplicate windows from the two listings are merged by list_available_windows.
+ALLOWED_TRACKING_REGIONS: set[str] = {"NAC", "NAE", "EU"}
 
 # LAN/global-tier tournaments (EWC, FNCS Global Championship, Majors) are
 # NEVER region-restricted -- they're inherently cross-region events (often
@@ -305,8 +308,9 @@ def _list_windows_for_region(region: str | None, include_historic_data: bool) ->
         regions = tournament.get("regions", [])
         # NAC and EU run identically named events on the same dates; tag NAC-only ones so the two are tellable apart
         # in lists (some NAC titles already start with "[NAC]" from Osirion -- don't double-tag those).
-        if [r.upper() for r in regions] == ["NAC"] and "[nac]" not in name.lower():
-            name = f"[NAC] {name}"
+        only_region = regions[0].upper() if len(regions) == 1 and regions[0] else ""
+        if only_region in ("NAC", "NAE") and f"[{only_region.lower()}]" not in name.lower():
+            name = f"[{only_region}] {name}"
 
         for event_window in tournament.get("eventWindows", []):
             score_locations = event_window.get("scoreLocations", [])

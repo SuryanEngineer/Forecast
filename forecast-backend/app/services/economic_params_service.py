@@ -319,7 +319,7 @@ def get_all_params(db: Session) -> list[PlatformParameter]:
 
 # Default per-region payout scale factor, applied on top of a tournament
 # tier's fixed dividend pool (see FIXED_POOL_PARAM_BY_TOURNAMENT_TYPE)
-# before it's split among shareholders. EU and NAC are the two largest
+# before it's split among shareholders. EU and NA East (NAC / NAE) are the largest
 # competitive Fortnite regions and default to full payout (1.0); every
 # other region scales down roughly with relative competitive scene size.
 # DEFAULT_REGION_KEY is the fallback used for a region string with no row
@@ -329,6 +329,7 @@ def get_all_params(db: Session) -> list[PlatformParameter]:
 DEFAULT_REGION_MULTIPLIERS: dict[str, Decimal] = {
     "EU": Decimal("1.00"),
     "NAC": Decimal("1.00"),
+    "NAE": Decimal("1.00"),
     "NAW": Decimal("0.90"),
     "BR": Decimal("0.75"),
     "ASIA": Decimal("0.60"),

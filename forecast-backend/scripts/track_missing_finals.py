@@ -61,7 +61,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--min-year", type=int, default=time.gmtime().tm_year)
-    ap.add_argument("--regions", nargs="+", default=["NAC", "EU"])
+    ap.add_argument("--regions", nargs="+", default=["NAC", "NAE", "EU"])
     ap.add_argument("--include-cash-cups", action="store_true", help="Don't apply the cash-cup payout floor.")
     ap.add_argument("--min-cash-cup-payout", type=float, default=5000,
                     help="Cash-cup-typed events need at least this top payout (default 5000).")

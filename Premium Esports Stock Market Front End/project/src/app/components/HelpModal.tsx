@@ -566,8 +566,8 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
       {
         heading: 'Regions and event names',
         body: (
-          <p>NAC and EU events frequently run on the same dates with the same format, so their names begin with the
-          region: “NAC” or “EU”. LAN and global events, such as the Global Championship, draw players from every region and
+          <p>North America and EU events frequently run on the same dates with the same format, so their names begin with the
+          region: “NAC” (North America Central), “NAE” (North America East) or “EU”. LAN and global events, such as the Global Championship, draw players from every region and
           carry no regional prefix.</p>
         ),
       },

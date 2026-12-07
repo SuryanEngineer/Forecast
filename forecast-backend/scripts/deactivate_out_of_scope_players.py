@@ -175,7 +175,7 @@ def main() -> None:
         help="Keep players with at least one in-scope placement in this year or later (default: current year).",
     )
     parser.add_argument(
-        "--regions", nargs="+", default=["NAC", "EU"],
+        "--regions", nargs="+", default=["NAC", "NAE", "EU"],
         help="Region codes (besides LAN/global-tier placements, which always count) that keep a player in "
              "scope. Default: NAC EU -- matches osirion_service.ALLOWED_TRACKING_REGIONS.",
     )

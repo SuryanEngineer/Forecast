@@ -43,7 +43,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--min-year", type=int, default=datetime.now().year)
-    ap.add_argument("--regions", nargs="+", default=["NAC", "EU"])
+    ap.add_argument("--regions", nargs="+", default=["NAC", "NAE", "EU"])
     ap.add_argument("--include-out-of-scope", action="store_true",
                     help="Also sync out-of-scope tournaments, attaching results to existing players only.")
     ap.add_argument("--all-rounds", action="store_true", help="Don't restrict to final rounds (not recommended).")

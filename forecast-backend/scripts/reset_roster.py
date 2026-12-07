@@ -115,7 +115,7 @@ def main() -> None:
                         help="Proceed even though some finalized tournaments have no Osirion mapping and can't be re-pulled.")
     parser.add_argument("--min-year", type=int, default=datetime.now().year,
                         help="Rebuild only tournaments dated this year or later (default: current year).")
-    parser.add_argument("--regions", nargs="+", default=["NAC", "EU"],
+    parser.add_argument("--regions", nargs="+", default=["NAC", "NAE", "EU"],
                         help="Regions that count (LAN/global tiers always count). Default: NAC EU.")
     args = parser.parse_args()
     regions = [r.strip().upper() for r in args.regions]

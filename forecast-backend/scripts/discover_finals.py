@@ -202,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--confirm", action="store_true")
     ap.add_argument("--min-year", type=int, default=datetime.now().year)
-    ap.add_argument("--regions", nargs="+", default=["NAC", "EU", "ONSITE"])
+    ap.add_argument("--regions", nargs="+", default=["NAC", "NAE", "EU", "ONSITE"])
     ap.add_argument("--max-br", type=int, default=100, help="Max entries in a Battle Royale finals lobby (default 100).")
     ap.add_argument("--max-reload", type=int, default=40, help="Max entries in a Reload finals lobby (default 40).")
     ap.add_argument("--min-field", type=int, default=10, help="Min entries for a real finals field (default 10).")
