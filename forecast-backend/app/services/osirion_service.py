@@ -271,7 +271,35 @@ def _pick_score_location(score_locations: list[dict]) -> dict:
     return next((sl for sl in score_locations if sl.get("isMain")), score_locations[0])
 
 
-def list_available_windows(region: str | None = None, include_historic_data: bool = False) -> list[AvailableWindow]:
+def _slim_tournament(tournament: dict) -> dict:
+    """The only tournament-level raw field the planning rules read (see platform_restriction)."""
+    return {"platforms": tournament.get("platforms") or []}
+
+
+def _slim_event_window(event_window: dict, leaderboard_window_id: str) -> dict:
+    """The few raw window fields read after listing: playlistId (plan_windows), matchCap (_match_cap) and the token payouts
+    of this window's own leaderboard (qualifier_service.parse_advance_cutoff)."""
+    locations = []
+    for sl in event_window.get("scoreLocations") or []:
+        if sl.get("leaderboardEventWindowId") != leaderboard_window_id:
+            continue
+        tables = []
+        for table in sl.get("payoutTables") or []:
+            ranks = []
+            for rank_entry in table.get("ranks") or []:
+                tokens = [p for p in rank_entry.get("payouts") or [] if (p.get("rewardType") or "").lower() == "token"]
+                if tokens:
+                    ranks.append({"threshold": rank_entry.get("threshold"), "payouts": tokens})
+            if ranks:
+                tables.append({"scoringType": table.get("scoringType"), "ranks": ranks})
+        if tables:
+            locations.append({"leaderboardEventWindowId": leaderboard_window_id, "payoutTables": tables})
+    return {"playlistId": event_window.get("playlistId", ""), "matchCap": event_window.get("matchCap"), "scoreLocations": locations}
+
+
+def list_available_windows(
+    region: str | None = None, include_historic_data: bool = False, *, slim: bool = False, ended_after: datetime | None = None
+) -> list[AvailableWindow]:
     """Flattens Osirion's /v1/tournaments response into one row per
     trackable window. See _pick_score_location for which of a window's
     scoreLocations gets used.
@@ -283,14 +311,20 @@ def list_available_windows(region: str | None = None, include_historic_data: boo
     the discovery scripts. With region=None this now queries every region in
     ALLOWED_TRACKING_REGIONS and merges the results (LAN events appear under
     every region, so rows are de-duplicated by window). Passing an explicit
-    `region` behaves exactly as before."""
+    `region` behaves exactly as before.
+
+    MEMORY: the historic listing is ~18 MB of JSON per region, ~70 MB once parsed, and every window normally keeps its full
+    raw dicts alive. Holding all regions at once (~215 MB) put the 512 MB instance out of memory. Callers that read history
+    pass `slim=True` (keep only the raw fields read after listing) and/or `ended_after` (drop windows that ended before it),
+    so each region's JSON can be freed before the next one is fetched. Leave `slim` off when the windows may be tracked:
+    track_tournament archives the full raw dicts."""
     if region is not None:
-        return _list_windows_for_region(region, include_historic_data)
+        return _list_windows_for_region(region, include_historic_data, slim=slim, ended_after=ended_after)
 
     merged: list[AvailableWindow] = []
     seen: set[tuple] = set()
     for r in sorted(ALLOWED_TRACKING_REGIONS):
-        for w in _list_windows_for_region(r, include_historic_data):
+        for w in _list_windows_for_region(r, include_historic_data, slim=slim, ended_after=ended_after):
             key = (w.event_id, w.event_window_id, w.leaderboard_event_id, w.leaderboard_event_window_id)
             if key in seen:
                 continue
@@ -299,7 +333,9 @@ def list_available_windows(region: str | None = None, include_historic_data: boo
     return merged
 
 
-def _list_windows_for_region(region: str | None, include_historic_data: bool) -> list[AvailableWindow]:
+def _list_windows_for_region(
+    region: str | None, include_historic_data: bool, *, slim: bool = False, ended_after: datetime | None = None
+) -> list[AvailableWindow]:
     tournaments = osirion_client.list_tournaments(region=region, include_historic_data=include_historic_data)
     windows: list[AvailableWindow] = []
 
@@ -307,6 +343,7 @@ def _list_windows_for_region(region: str | None, include_historic_data: bool) ->
         name = _display_name(tournament)
         event_id = tournament.get("eventId", "")
         regions = tournament.get("regions", [])
+        raw_tournament = _slim_tournament(tournament) if slim else tournament
         # NAC and EU run identically named events on the same dates; tag NAC-only ones so the two are tellable apart
         # in lists (some NAC titles already start with "[NAC]" from Osirion -- don't double-tag those).
         only_region = regions[0].upper() if len(regions) == 1 and regions[0] else ""
@@ -317,12 +354,18 @@ def _list_windows_for_region(region: str | None, include_historic_data: bool) ->
             score_locations = event_window.get("scoreLocations", [])
             if not score_locations:
                 continue
+            begin_time = _parse_iso(event_window.get("beginTime"))
+            end_time = _parse_iso(event_window.get("endTime"))
+            if ended_after is not None:
+                when = end_time or begin_time
+                if when is not None and when < ended_after:
+                    continue
             chosen = _pick_score_location(score_locations)
+            leaderboard_window_id = chosen.get("leaderboardEventWindowId", "")
             round_num = event_window.get("round", 0)
             has_cash_payout, top_cash_amount = _cash_payout_info(chosen)
             is_zero_build = _is_zero_build(tournament, event_window, name)
 
-            begin_time = _parse_iso(event_window.get("beginTime"))
             # Osirion's `round` counter is unreliable (see AvailableWindow's
             # docstring) -- disambiguate recurring tournaments (e.g. a
             # biweekly Cash Cup) by date instead of a meaningless round
@@ -337,10 +380,10 @@ def _list_windows_for_region(region: str | None, include_historic_data: bool) ->
                     event_window_id=event_window.get("eventWindowId", ""),
                     round=round_num,
                     leaderboard_event_id=chosen.get("leaderboardEventId", ""),
-                    leaderboard_event_window_id=chosen.get("leaderboardEventWindowId", ""),
+                    leaderboard_event_window_id=leaderboard_window_id,
                     is_main=bool(chosen.get("isMain")),
                     begin_time=begin_time,
-                    end_time=_parse_iso(event_window.get("endTime")),
+                    end_time=end_time,
                     display_name=f"{name} — {suffix}",
                     regions=regions,
                     has_cash_payout=has_cash_payout,
@@ -349,8 +392,8 @@ def _list_windows_for_region(region: str | None, include_historic_data: bool) ->
                     event_group=tournament.get("eventGroup") or "",
                     scoring=format_policy.scoring_kind(chosen),
                     cash_places=_cash_places(chosen),
-                    raw_tournament=tournament,
-                    raw_event_window=event_window,
+                    raw_tournament=raw_tournament,
+                    raw_event_window=_slim_event_window(event_window, leaderboard_window_id) if slim else event_window,
                 )
             )
 
@@ -1465,13 +1508,13 @@ def auto_track_new_tournaments(db: Session) -> AutoTrackResult:
         # minutes the pass also reads the historic listing; the 45 s passes in between use the light one.
         now_m = time.monotonic()
         with_history = now_m - _AUTO_TRACK_HISTORY["t"] > 600
-        windows = list_available_windows(include_historic_data=with_history)
+        # History is only to catch recent windows the light listing missed, never to re-add old events (that is
+        # what the retro / backfill scripts are for): keep windows that ended in the last 3 days or are still ahead.
+        # The old ones are dropped region by region so the full history is never all in memory at once.
+        floor = datetime.now(timezone.utc) - timedelta(days=3) if with_history else None
+        windows = list_available_windows(include_historic_data=with_history, ended_after=floor)
         if with_history:
             _AUTO_TRACK_HISTORY["t"] = now_m
-            # History is only to catch recent windows the light listing missed, never to re-add old events (that is
-            # what the retro / backfill scripts are for): keep windows that ended in the last 3 days or are still ahead.
-            floor = datetime.now(timezone.utc) - timedelta(days=3)
-            windows = [w for w in windows if (w.end_time or w.begin_time) is None or (w.end_time or w.begin_time) >= floor]
     except OsirionApiError as exc:
         result.errors.append(str(exc))
         return result
