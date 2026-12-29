@@ -83,7 +83,7 @@ def _all_windows(force: bool = False) -> list:
     if not force and _window_cache is not None and now - _window_cache[0] < _WINDOW_CACHE_TTL:
         return _window_cache[1]
     try:
-        windows = osirion_service.list_available_windows(None, include_historic_data=True)
+        windows = osirion_service.list_available_windows(None, include_historic_data=True, slim=True)
     except OsirionApiError as exc:
         logger.warning("Qualifier sync: could not list Osirion windows (%s)", exc)
         return _window_cache[1] if _window_cache else []

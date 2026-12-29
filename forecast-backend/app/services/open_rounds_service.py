@@ -142,7 +142,7 @@ def _compute_open_rounds(db: Session) -> list[dict] | None:
 
     def compute() -> list[dict] | None:
         try:
-            windows = osirion_service.list_available_windows(include_historic_data=True)
+            windows = osirion_service.list_available_windows(include_historic_data=True, slim=True)
         except Exception:  # noqa: BLE001
             return None
         now = datetime.now(timezone.utc)
