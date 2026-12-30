@@ -9,10 +9,11 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, defer
 
 from app.api.deps import get_optional_user
-from app.core.ttl_cache import cached_call
+from app.core.ttl_cache import cached_call, cached_db_call
 from app.engine import game_standings
 from app.db.session import get_db
 from app.models.dividend import DividendLineItem, DividendPayout
+from app.models.economic_params import PlatformParameter
 from app.models.osirion import OsirionTournamentMapping
 from app.models.player import Player
 from app.models.tournament import PlacementResult, Tournament, TournamentEntrant, TournamentStatus
@@ -77,7 +78,10 @@ def get_tournament_calendar(
 
     Cached for 10 seconds: every open browser polls this, and the answer is the same for all of them."""
     limit = None if include_completed else completed_limit
-    return cached_call(("calendar", include_completed, limit), 10, lambda: _build_calendar(db, include_completed, limit))
+    # Refreshed behind the visitor, but never more than 10 minutes old: a live event must not look like an upcoming one.
+    return cached_db_call(
+        ("calendar", include_completed, limit), 10, db, lambda session: _build_calendar(session, include_completed, limit), max_age=600
+    )
 
 
 def _build_calendar(db: Session, include_completed: bool, completed_limit: int | None = None) -> list[CalendarTournamentResponse]:
@@ -114,9 +118,20 @@ def _build_calendar(db: Session, include_completed: bool, completed_limit: int |
         ):
             entrant_counts[tournament_id] = count
 
+    # Pools come from a few settings rows. The session only remembers rows somebody still holds, so without this list every
+    # tournament re-read its settings from the database one at a time (hundreds of round trips for the full calendar).
+    settings_rows = db.query(PlatformParameter).all()  # noqa: F841 -- held on purpose until the loop is done
+    multipliers = economic_params_service.get_region_multipliers(db)
+    pools: dict[tuple, Decimal | None] = {}
+
     rows: list[CalendarTournamentResponse] = []
     for tournament in tournaments:
-        fixed_pool = economic_params_service.get_tournament_pool(db, tournament.tournament_type, tournament.region, tournament.format_rules)
+        pool_key = (tournament.tournament_type, tournament.region, (tournament.format_rules or {}).get("pool_param"))
+        if pool_key not in pools:
+            pools[pool_key] = economic_params_service.get_tournament_pool(
+                db, tournament.tournament_type, tournament.region, tournament.format_rules, multipliers
+            )
+        fixed_pool = pools[pool_key]
         if fixed_pool is not None:
             total_pool: Decimal | None = fixed_pool
         else:

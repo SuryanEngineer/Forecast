@@ -254,16 +254,19 @@ def get_fixed_tournament_pool(db: Session, tournament_type: str, region: str | N
     return get_param(db, param_key)
 
 
-def get_tournament_pool(db: Session, tournament_type: str, region: str | None = None, format_rules: dict | None = None) -> Decimal | None:
+def get_tournament_pool(
+    db: Session, tournament_type: str, region: str | None = None, format_rules: dict | None = None, multipliers: dict[str, Decimal] | None = None
+) -> Decimal | None:
     """The dividend pool a tournament pays, region multiplier included -- THE one lookup every payout, preview, valuation
     and calendar row uses. A tournament tracked under the format rules (engine/format_policy.py) carries its own pool
     parameter (Cash Cup / qualifier pool by lobby type and stage); otherwise the tier's fixed pool applies. None means the
-    tournament uses its own admin-entered prize_pool."""
+    tournament uses its own admin-entered prize_pool. A caller with many tournaments can pass get_region_multipliers(db) in
+    as `multipliers`, so the table is read once."""
     param_key = (format_rules or {}).get("pool_param")
     base = get_param(db, param_key) if param_key in DEFAULTS else get_fixed_tournament_pool(db, tournament_type, region)
     if base is None:
         return None
-    return base * get_region_multiplier(db, region)
+    return base * get_region_multiplier(db, region, multipliers)
 
 
 # Old default -> new default for knobs retuned for a livelier market. An existing row is moved to the new value only if it
@@ -354,7 +357,7 @@ def get_region_multipliers(db: Session) -> dict[str, Decimal]:
     return {row.region: row.multiplier for row in rows}
 
 
-def get_region_multiplier(db: Session, region: str | None) -> Decimal:
+def get_region_multiplier(db: Session, region: str | None, multipliers: dict[str, Decimal] | None = None) -> Decimal:
     """Resolves ONE region's scale factor. No region at all (blank, or a
     multi-region field Osirion couldn't split by region -- see
     osirion_service.auto_track_new_tournaments) is treated as "unscoped"
@@ -364,7 +367,8 @@ def get_region_multiplier(db: Session, region: str | None) -> Decimal:
     instead."""
     if is_lan_region(region):
         return Decimal("1.0")
-    multipliers = get_region_multipliers(db)
+    if multipliers is None:
+        multipliers = get_region_multipliers(db)
     normalized = region.strip().upper()
     if normalized in multipliers:
         return multipliers[normalized]

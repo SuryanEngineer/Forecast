@@ -73,15 +73,15 @@ def cached_call(key: Hashable, seconds: float, compute: Callable[[], Any]) -> An
 _refresher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cache-refresh")
 
 
-def cached_db_call(key: Hashable, seconds: float, db: Any, compute: Callable[[Any], Any]) -> Any:
+def cached_db_call(key: Hashable, seconds: float, db: Any, compute: Callable[[Any], Any], max_age: float | None = None) -> Any:
     """cached_call for heavy public pages, except nobody waits for a refresh: once a result exists, an expired one (up to
-    _PAGE_MAX_AGE old) is returned immediately and recomputed in the background. Only a cold cache makes a request wait.
+    `max_age` seconds old, default _PAGE_MAX_AGE) is returned immediately and recomputed in the background. Only a cold cache makes a request wait.
     `compute` receives a database session, because the background run cannot use the request's (it is closed by then)."""
     now = time.monotonic()
     start = False
     with _lock:
         hit = _store.get(key)
-        usable = hit is not None and now - hit[0] < _PAGE_MAX_AGE
+        usable = hit is not None and now - hit[0] < (_PAGE_MAX_AGE if max_age is None else max_age)
         if usable and hit[0] <= now and key not in _inflight:
             _inflight[key] = threading.Event()
             start = True
