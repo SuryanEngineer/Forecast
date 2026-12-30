@@ -458,7 +458,8 @@ def _slow(key: str, ids: list, loader):
 
 
 _PLAYER_CACHE: dict = {"t": 0.0, "key": None, "rows": []}
-_HIST: dict = {"cursor": None, "roster": None, "full_at": 0.0, "buckets": {}, "last_ts": {}}
+# "derived" holds each player's (last price, average, % change), dropped when that player's prices change.
+_HIST: dict = {"cursor": None, "roster": None, "full_at": 0.0, "buckets": {}, "last_ts": {}, "derived": {}}
 PLAYER_CACHE_SECONDS = 120
 HISTORY_FULL_RELOAD_SECONDS = 3600
 
@@ -466,7 +467,7 @@ HISTORY_FULL_RELOAD_SECONDS = 3600
 def reset_caches() -> None:
     """Forget everything cached between ticks (tests, scripts that edit the DB behind the bots' back)."""
     _PLAYER_CACHE.update(t=0.0, key=None, rows=[])
-    _HIST.update(cursor=None, roster=None, full_at=0.0, buckets={}, last_ts={})
+    _HIST.update(cursor=None, roster=None, full_at=0.0, buckets={}, last_ts={}, derived={})
     _SLOW_CACHE.clear()
     _BOT_STATE.clear()
     _STATE_META.update(loaded_at=0.0, key=None)
@@ -515,7 +516,7 @@ def _price_history(db: Session, player_ids: list[uuid.UUID], roster_key) -> tupl
                     last_ts[pid] = at
                 if cursor is None or _aware(at) > cursor:
                     cursor = _aware(at)
-        h.update(cursor=cursor or datetime.now(timezone.utc) - timedelta(minutes=1), roster=roster_key, full_at=now, buckets=buckets, last_ts=last_ts)
+        h.update(cursor=cursor or datetime.now(timezone.utc) - timedelta(minutes=1), roster=roster_key, full_at=now, buckets=buckets, last_ts=last_ts, derived={})
     else:
         rows = (
             db.query(PriceSnapshot.player_id, PriceSnapshot.price, PriceSnapshot.recorded_at)
@@ -532,10 +533,30 @@ def _price_history(db: Session, player_ids: list[uuid.UUID], roster_key) -> tupl
                     h["cursor"] = _aware(at)
                 continue
             b.appendleft(price)
+            h["derived"].pop(pid, None)
             h["last_ts"][pid] = at
             if _aware(at) > h["cursor"]:
                 h["cursor"] = _aware(at)
     return h["buckets"], h["last_ts"]
+
+
+def _history_stats(buckets: dict, player_ids: list[uuid.UUID]) -> dict:
+    """{player: (last trade price, average of the last 20, % change across them)}; None, None, 0 for a never-traded player.
+    Only players whose prices changed since the last tick are worked out again (the rest are remembered in _HIST)."""
+    derived = _HIST["derived"]
+    out = {}
+    for pid in player_ids:
+        stats = derived.get(pid)
+        if stats is None:
+            prices = list(buckets.get(pid) or ())
+            if not prices:
+                stats = (None, None, Decimal("0"))
+            else:
+                change = (prices[0] - prices[-1]) / prices[-1] if len(prices) >= 2 and prices[-1] > 0 else Decimal("0")
+                stats = (prices[0], sum(prices, Decimal("0")) / len(prices), change)
+            derived[pid] = stats
+        out[pid] = stats
+    return out
 
 
 def _build_snapshot(db: Session) -> MarketSnapshot:
@@ -546,9 +567,8 @@ def _build_snapshot(db: Session) -> MarketSnapshot:
     base_price = ipo_sorted[len(ipo_sorted) // 2] if ipo_sorted else Decimal("70")
 
     buckets, last_ts = _price_history(db, player_ids, (len(player_ids), str(player_ids[:3])))
-    history = {pid: list(buckets.get(pid) or ()) for pid in player_ids}
-
-    last_trade = {pid: (history[pid][0] if history.get(pid) else ipo_price_by_id[pid]) for pid in player_ids}
+    stats = _history_stats(buckets, player_ids)
+    last_trade = {pid: (ipo_price_by_id[pid] if s[0] is None else s[0]) for pid, s in stats.items()}
     # The price bots see is the same listed price users see: midpoint of the best buy / sell price around the market's
     # reference price (clamped into the fair-price band just below, once fair values are known).
     from app.engine import market_policy
@@ -556,17 +576,8 @@ def _build_snapshot(db: Session) -> MarketSnapshot:
 
     quotes = book_price_service.bulk_best_quotes(db)
     _refs = reference_service.get_refs(db, player_ids)
-    price = {pid: market_policy.listed_price(_refs.get(pid, last_trade[pid]), *quotes.get(pid, (None, None))) for pid in player_ids}
-    ref_price = {
-        pid: (sum(history[pid], Decimal("0")) / len(history[pid]) if history.get(pid) else ipo_price_by_id[pid])
-        for pid in player_ids
-    }
-    pct_change: dict[uuid.UUID, Decimal] = {}
-    for pid, prices in history.items():
-        if len(prices) >= 2 and prices[-1] > 0:
-            pct_change[pid] = (prices[0] - prices[-1]) / prices[-1]
-        else:
-            pct_change[pid] = Decimal("0")
+    ref_price = {pid: (ipo_price_by_id[pid] if s[1] is None else s[1]) for pid, s in stats.items()}
+    pct_change: dict[uuid.UUID, Decimal] = {pid: s[2] for pid, s in stats.items()}
 
     expected_value, form, career_fraction, career_strength = _slow("career", player_ids, lambda: _career_stats(db, player_ids))
     # Fair price comes from the shared service (shrunk toward the roster median for thinly-evidenced stocks, cached).
@@ -576,6 +587,7 @@ def _build_snapshot(db: Session) -> MarketSnapshot:
     fair_value = {p.id: _fair_all.get(p.id, Decimal(str(FAIR_MIN))) for p in players}
     _lo = economic_params_service.get_param(db, "market.band_low")
     _hi = economic_params_service.get_param(db, "market.band_high")
+    price: dict[uuid.UUID, Decimal] = {}
     for pid in player_ids:
         price[pid] = market_policy.listed_price(
             market_policy.clamp_to_band(_refs.get(pid, last_trade[pid]), fair_value[pid], _lo, _hi),
@@ -1403,8 +1415,9 @@ def _load_params(db: Session) -> dict[str, Decimal]:
     return {key.split(".", 1)[1]: economic_params_service.get_param(db, key) for key in keys}
 
 
-_MEM_META: dict = {"last": 0.0}
+_MEM_META: dict = {"last": 0.0, "full": 0.0}
 MEMORY_LOG_SECONDS = 600
+GC_FULL_SECONDS = 3600
 
 
 def _rss_mb() -> float | None:
@@ -1420,7 +1433,11 @@ def _rss_mb() -> float | None:
 
 def _memory_watch(db: Session) -> None:
     """Every ~10 minutes: free whatever Python can, drop the SQLAlchemy identity map, and log the process size plus the
-    size of the in-process caches, so a Render "exceeded its memory limit" restart can be traced to a cause."""
+    size of the in-process caches, so a Render "exceeded its memory limit" restart can be traced to a cause.
+
+    What survives is then frozen: a full collection stops every thread while it walks all live objects, which on a small
+    shared CPU froze the whole site for a second or more. Frozen objects are still released normally when nothing uses
+    them; only reference cycles among them wait for the hourly full pass."""
     now = time.monotonic()
     if now - _MEM_META["last"] < MEMORY_LOG_SECONDS:
         return
@@ -1431,7 +1448,11 @@ def _memory_watch(db: Session) -> None:
 
         db.expire_all()
         before = _rss_mb()
+        if now - _MEM_META["full"] >= GC_FULL_SECONDS:
+            _MEM_META["full"] = now
+            gc.unfreeze()
         gc.collect()
+        gc.freeze()
         after = _rss_mb()
         logging.getLogger("uvicorn.error").warning(
             "memory: rss %s MB (was %s before gc) | bot_state=%d slow_cache=%d recent=%d hist_buckets=%d player_rows=%d",
