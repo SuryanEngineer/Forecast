@@ -86,8 +86,9 @@ FAKE_LEADERBOARD_PAGE = {
 }
 
 
-def fake_list_tournaments(region=None, include_historic_data=False):
-    return [FAKE_TOURNAMENT]
+def fake_list_tournaments(region=None, include_historic_data=False, convert=None):
+    kept = [convert(t) if convert else t for t in [FAKE_TOURNAMENT]]
+    return [t for t in kept if t is not None]
 
 
 def fake_get_leaderboard_page(leaderboard_event_id, leaderboard_event_window_id, page=0):
