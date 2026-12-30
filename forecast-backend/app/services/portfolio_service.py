@@ -41,20 +41,27 @@ def eligible_user_ids(db: Session, include_bots: bool = True) -> list[uuid.UUID]
     return [uid for (uid,) in q.all()]
 
 
-def compute_net_worths(db: Session, user_ids: list[uuid.UUID] | None = None, include_bots: bool = True) -> dict[uuid.UUID, dict[str, Decimal]]:
+def compute_net_worths(
+    db: Session, user_ids: list[uuid.UUID] | None = None, include_bots: bool = True, valuer: valuation_service.Valuer | None = None
+) -> dict[uuid.UUID, dict[str, Decimal]]:
     """{user_id: {cash, holdings, treasury, net_worth}} for the given users (default: every real+bot user)."""
     ids = set(user_ids) if user_ids is not None else set(eligible_user_ids(db, include_bots))
     if not ids:
         return {}
     # Holdings are worth what quick-selling the whole position would pay right now (real bids capped at the reference
     # price, then the House at its size-dependent price) -- not "shares x last trade", which one tiny trade could move.
-    valuer = valuation_service.Valuer(db)
+    # A few named users (someone's own portfolio / stats page): read only their rows and only the players they hold.
+    few = user_ids is not None and len(ids) <= 150
+    mine = (lambda q, column: q.filter(column.in_(ids))) if few else (lambda q, column: q)
+    positions = mine(db.query(Position.user_id, Position.player_id, Position.quantity).filter(Position.quantity > 0), Position.user_id).all()
+    if valuer is None:
+        valuer = valuation_service.Valuer(db, list({pid for _u, pid, _q in positions}) if few else None)
     out: dict[uuid.UUID, dict[str, Decimal]] = {uid: {"cash": ZERO, "holdings": ZERO, "treasury": ZERO} for uid in ids}
 
-    for uid, cash in db.query(Wallet.user_id, Wallet.cash_balance).all():
+    for uid, cash in mine(db.query(Wallet.user_id, Wallet.cash_balance), Wallet.user_id).all():
         if uid in out:
             out[uid]["cash"] = cash
-    for uid, pid, qty in db.query(Position.user_id, Position.player_id, Position.quantity).filter(Position.quantity > 0).all():
+    for uid, pid, qty in positions:
         if uid in out:
             out[uid]["holdings"] += valuer.value(pid, qty)
     for uid, principal, accrued in db.query(
@@ -74,7 +81,7 @@ def compute_net_worths_cached(db: Session, include_bots: bool = True) -> dict[uu
     now = time.monotonic()
     if hit is not None and now - hit[0] < CACHE_TTL_SECONDS:
         return hit[1]
-    data = compute_net_worths(db, None, include_bots)
+    data = compute_net_worths(db, None, include_bots, valuer=valuation_service.shared_valuer(db))
     _CACHE[key] = (now, data)
     return data
 

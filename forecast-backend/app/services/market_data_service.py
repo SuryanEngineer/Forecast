@@ -14,7 +14,6 @@ production-hardened" phase.
 """
 from __future__ import annotations
 
-import time
 
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -23,6 +22,7 @@ from decimal import Decimal
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core.ttl_cache import cached_call
 from app.models.player import Player, PriceSnapshot
 from app.models.dividend import DividendPayout, DividendPayoutStatus
 from app.models.order import Trade
@@ -165,21 +165,14 @@ def _bulk_dividends_total(db: Session, player_ids: list[uuid.UUID]) -> dict[uuid
 # every 15 seconds, so it is computed once and shared: one computation per MARKET_LIST_TTL no matter how many people are
 # looking. This is what keeps database egress (the free plan's monthly cap) flat as testers join.
 MARKET_LIST_TTL = 12.0
-_LIST_CACHE: dict = {}
 
 
 def list_market_snapshots(db: Session, active_only: bool = True, search: str | None = None) -> list[dict]:
     if search:  # free-text searches are narrow and rare: never cached (keeps memory flat)
         return _list_market_snapshots_uncached(db, active_only, search)
-    key = active_only
-    now = time.monotonic()
-    hit = _LIST_CACHE.get(key)
-    if hit is not None and now - hit[0] < MARKET_LIST_TTL:
-        return list(hit[1])
-    data = _list_market_snapshots_uncached(db, active_only, None)
-    _LIST_CACHE.clear()
-    _LIST_CACHE[key] = (now, data)
-    return list(data)
+    # Single-flight, so different pages / sort orders asked for at the same moment share one computation too.
+    key = ("market-list", bool(active_only))
+    return list(cached_call(key, MARKET_LIST_TTL, lambda: _list_market_snapshots_uncached(db, active_only, None)))
 
 
 def get_market_snapshots_by_ids(db: Session, player_ids: list[uuid.UUID]) -> list[dict]:
@@ -232,7 +225,8 @@ def _list_market_snapshots_uncached(
     now = datetime.now(timezone.utc)
     day_ago = now - timedelta(hours=24)
 
-    valuer = valuation_service.Valuer(db, player_ids)
+    whole_market = not search and len(player_ids) > 150
+    valuer = valuation_service.shared_valuer(db) if whole_market else valuation_service.Valuer(db, player_ids)
     last_prices = {p.id: (valuer.listed(p.id) or p.ipo_price) for p in players}
     sides = {p.id: valuer.buy_sell(p.id) for p in players}
     prev_prices = _bulk_latest_prices(db, player_ids, before=day_ago)
@@ -343,7 +337,7 @@ def _get_market_summary_uncached(db: Session, active_only: bool = True) -> dict:
     players = player_query.subquery()
     total_players = db.query(func.count(players.c.id)).select_from(players).scalar() or 0
     pairs = db.query(players.c.id, players.c.total_shares_outstanding).all()
-    valuer = valuation_service.Valuer(db, [pid for pid, _n in pairs])
+    valuer = valuation_service.shared_valuer(db)
     total_market_cap = sum((valuer.value(pid, int(n)) for pid, n in pairs), Decimal("0")).quantize(Decimal("0.01"))
 
     now = datetime.now(timezone.utc)

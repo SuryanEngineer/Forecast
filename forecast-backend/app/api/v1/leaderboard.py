@@ -5,7 +5,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from app.core.ttl_cache import cached_call
+from app.core.ttl_cache import cached_call, cached_db_call
 from app.db.session import get_db
 from app.schemas.leaderboard import LeaderboardEntryResponse
 from app.services import leaderboard_service, public_profile_service
@@ -16,7 +16,7 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 @router.get("", response_model=list[LeaderboardEntryResponse])
 def get_leaderboard(limit: int = 100, db: Session = Depends(get_db)) -> list[LeaderboardEntryResponse]:
     n = min(limit, 500)
-    return cached_call(("leaderboard", n), 10, lambda: leaderboard_service.compute_leaderboard(db, limit=n))
+    return cached_db_call(("leaderboard", n), 10, db, lambda session: leaderboard_service.compute_leaderboard(session, limit=n))
 
 
 @router.get("/{user_id}")
