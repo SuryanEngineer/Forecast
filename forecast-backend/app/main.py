@@ -20,9 +20,12 @@ from fastapi.middleware.gzip import GZipMiddleware
 from app.api.v1 import account, admin, auctions, auth, dividends, leaderboard, markets, notifications, orders, players, stats, tournaments, treasury, wallet, ws
 from app.core import perf
 from app.core.config import settings
+from app.core.malloc_tuning import return_big_blocks
 from app.core.perf import PerfMiddleware
 from app.db.session import SessionLocal, engine
 from app.services import bot_trading_service, lease_service, maintenance_service, open_rounds_service, osirion_service, qualifier_service
+
+return_big_blocks()  # before any worker thread starts
 
 logger = logging.getLogger("forecast.bots")
 osirion_logger = logging.getLogger("forecast.osirion")

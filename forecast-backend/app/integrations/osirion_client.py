@@ -19,9 +19,12 @@ schema drift should be absorbed.
 """
 from __future__ import annotations
 
+import codecs
+import json
 import logging
 import threading
 import time
+from typing import Any, Callable
 
 import httpx
 
@@ -82,7 +85,8 @@ def _parse_retry_after(value: str | None) -> float:
         return 5.0
 
 
-def _get(path: str, params: dict) -> dict:
+def _get(path: str, params: dict, *, raw: bool = False) -> Any:
+    """The parsed JSON answer, or its undecoded bytes with raw=True."""
     url = f"{settings.OSIRION_API_BASE_URL}{path}"
     last_exc: Exception | None = None
 
@@ -120,6 +124,8 @@ def _get(path: str, params: dict) -> dict:
                 detail = response.text
             raise OsirionApiError(f"Osirion {path} returned {response.status_code}: {detail}")
 
+        if raw:
+            return response.content
         try:
             return response.json()
         except Exception as exc:
@@ -131,18 +137,119 @@ def _get(path: str, params: dict) -> dict:
     raise OsirionApiError(f"Osirion {path} failed after {_MAX_ATTEMPTS} attempts") from last_exc
 
 
-def list_tournaments(region: str | None = None, include_historic_data: bool = False) -> list[dict]:
+_DECODE_CHUNK = 256 * 1024
+_WHITESPACE = " \t\r\n"
+
+
+class _BadJson(ValueError):
+    pass
+
+
+def _read_object(content: bytes, array_key: str, on_item: Callable[[Any], None]) -> dict:
+    """Parses a JSON object, handing each element of its `array_key` list to `on_item` one at a time instead of building the
+    list. Returns the object's other fields. Raises one of _JSON_ERRORS on anything that is not a complete JSON object."""
+    decoder, to_text = json.JSONDecoder(), codecs.getincrementaldecoder("utf-8")()
+    view, read, text, pos = memoryview(content), 0, "", 0
+
+    def more() -> None:
+        nonlocal read, text, pos
+        if read >= len(view):
+            raise _BadJson("JSON ended early")
+        end = min(read + _DECODE_CHUNK, len(view))
+        text = text[pos:] + to_text.decode(view[read:end], final=end == len(view))
+        read, pos = end, 0
+
+    def peek() -> str:
+        nonlocal pos
+        while True:
+            while pos < len(text) and text[pos] in _WHITESPACE:
+                pos += 1
+            if pos < len(text):
+                return text[pos]
+            more()
+
+    def take(expected: str) -> str:
+        nonlocal pos
+        char = peek()
+        if char not in expected:
+            raise _BadJson(f"expected one of {expected!r}, found {char!r}")
+        pos += 1
+        return char
+
+    def value() -> Any:
+        nonlocal pos
+        peek()
+        while True:
+            try:
+                item, end = decoder.raw_decode(text, pos)
+                if end < len(text):  # something follows, so a number or word cannot continue in the next chunk
+                    pos = end
+                    return item
+            except ValueError:
+                if read >= len(view):
+                    raise
+            more()
+
+    fields: dict = {}
+    take("{")
+    if peek() == "}":
+        take("}")
+    else:
+        while True:
+            key = value()
+            if not isinstance(key, str):
+                raise _BadJson("object key is not text")
+            take(":")
+            if key == array_key and peek() == "[":
+                take("[")
+                if peek() == "]":
+                    take("]")
+                else:
+                    while True:
+                        on_item(value())
+                        if take(",]") == "]":
+                            break
+            else:
+                fields[key] = value()
+            if take(",}") == "}":
+                break
+    if text[pos:].strip(_WHITESPACE) or bytes(view[read:]).strip():
+        raise _BadJson("unexpected data after the JSON object")
+    return fields
+
+
+_JSON_ERRORS = (_BadJson, json.JSONDecodeError, UnicodeDecodeError)
+
+
+def list_tournaments(
+    region: str | None = None, include_historic_data: bool = False, convert: Callable[[dict], Any] | None = None
+) -> list:
     """Returns the raw list of `TournamentsDataTournament` dicts. Each has
     eventId/eventGroup/displayData/eventWindows/metadata -- see
     osirion_service.py for how these get turned into something an admin
-    can pick a leaderboard from."""
+    can pick a leaderboard from.
+
+    MEMORY: with history the answer is ~18 MB of JSON per region and several times that once parsed, which took the 512 MB
+    server close to its limit every time it was read. `convert` is called with one tournament at a time and only what it
+    returns is kept (None keeps nothing), so the parsed history is never all in memory."""
     params: dict = {"includeHistoricData": str(include_historic_data).lower()}
     if region:
         params["region"] = region
-    data = _get("/v1/tournaments", params)
+    kept: list = []
+
+    def keep(tournament: dict) -> None:
+        item = tournament if convert is None else convert(tournament)
+        if item is not None:
+            kept.append(item)
+
+    content = _get("/v1/tournaments", params, raw=True)
+    try:
+        data = _read_object(content, "tournaments", keep)
+    except _JSON_ERRORS as exc:  # not every ValueError: one raised by `convert` is a bug to show, not a bad answer
+        raise OsirionApiError("Osirion /v1/tournaments returned incomplete or non-JSON data") from exc
     if not data.get("success", True):
         raise OsirionApiError(f"Osirion /v1/tournaments reported success=false: {data}")
-    return data.get("tournaments", [])
+    return kept
 
 
 def get_leaderboard_page(leaderboard_event_id: str, leaderboard_event_window_id: str, page: int = 0) -> dict:

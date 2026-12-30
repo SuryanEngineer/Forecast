@@ -336,10 +336,9 @@ def list_available_windows(
 def _list_windows_for_region(
     region: str | None, include_historic_data: bool, *, slim: bool = False, ended_after: datetime | None = None
 ) -> list[AvailableWindow]:
-    tournaments = osirion_client.list_tournaments(region=region, include_historic_data=include_historic_data)
     windows: list[AvailableWindow] = []
 
-    for tournament in tournaments:
+    def add_windows(tournament: dict) -> None:
         name = _display_name(tournament)
         event_id = tournament.get("eventId", "")
         regions = tournament.get("regions", [])
@@ -397,6 +396,8 @@ def _list_windows_for_region(
                 )
             )
 
+    # One tournament at a time, so a region's parsed history is never all in memory.
+    osirion_client.list_tournaments(region=region, include_historic_data=include_historic_data, convert=add_windows)
     return windows
 
 
@@ -1835,7 +1836,10 @@ def ensure_score_rules(db: Session) -> int:
     for historic in (False, True):
         if not remaining:
             break
-        osirion_tournaments = osirion_client.list_tournaments(include_historic_data=historic)
+        event_ids = {m.osirion_event_id for m, _t in remaining}
+        osirion_tournaments = osirion_client.list_tournaments(
+            include_historic_data=historic, convert=lambda raw, wanted=event_ids: raw if raw.get("eventId") in wanted else None
+        )
         still = []
         for mapping, tournament in remaining:
             rules = find_score_rules(osirion_tournaments, mapping)

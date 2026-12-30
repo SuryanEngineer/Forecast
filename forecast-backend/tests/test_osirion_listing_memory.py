@@ -48,9 +48,11 @@ def _tournament(region, i, days_ago, ranks=8):
 
 
 def _fake_listing(per_region, ranks=8):
-    def fake(region=None, include_historic_data=False):
+    def fake(region=None, include_historic_data=False, convert=None):
         # Through JSON, like a real response: every call builds brand-new objects.
-        return json.loads(json.dumps([_tournament(region, i, i, ranks) for i in range(per_region)]))
+        made = json.loads(json.dumps([_tournament(region, i, i, ranks) for i in range(per_region)]))
+        kept = [convert(t) if convert else t for t in made]
+        return [t for t in kept if t is not None]
     return fake
 
 
@@ -99,6 +101,46 @@ class TrimmedListing(unittest.TestCase):
         print(f"held MB full={full_held/1e6:.1f} slim={slim_held/1e6:.1f} recent={recent_held/1e6:.1f}")
         self.assertLess(slim_held, full_held * 0.6)
         self.assertLess(recent_held, full_held * 0.2)
+
+    def test_reading_one_at_a_time_matches_json_and_uses_little_memory(self):
+        client = osirion.osirion_client
+        tournaments = [_tournament("EU", i, i, ranks=60) for i in range(150)]
+        tournaments[3]["displayData"]["description"] = "Кубок \U0001f3c6 \"quoted\" ]}, \\ end"
+        content = json.dumps({"success": True, "note": [1, {"tournaments": []}], "tournaments": tournaments, "total": 150}, ensure_ascii=False).encode()
+        for chunk in (7, 1000, client._DECODE_CHUNK):  # small chunks split words, escapes and multi-byte characters
+            body = content if chunk > 100 else json.dumps({"tournaments": [{**tournaments[3], "eventWindows": []}] * 3, "n": 12345}, ensure_ascii=False).encode()
+            with mock.patch.object(client, "_DECODE_CHUNK", chunk), mock.patch.object(client, "_get", return_value=body):
+                self.assertEqual(client.list_tournaments(), json.loads(body)["tournaments"])
+
+        def peak(fn):
+            tracemalloc.start()
+            try:
+                fn()
+                return tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        whole = peak(lambda: json.loads(content))
+        with mock.patch.object(client, "_get", return_value=content):
+            streamed = peak(lambda: client.list_tournaments(convert=lambda t: None))
+        print(f"peak MB whole={whole/1e6:.1f} one at a time={streamed/1e6:.1f}")
+        self.assertLess(streamed, whole * 0.25)
+
+    def test_bad_answers_are_still_errors(self):
+        client = osirion.osirion_client
+        for body in (b"", b"<html>", b"[]", b'{"tournaments": [{"a": 1}', b'{"tournaments": [{"a": 1}, ]}', b'{"tournaments": []} x', b'{"success": false}', b'{"tournaments": [{"a": 1}], "success": false}'):
+            with mock.patch.object(client, "_get", return_value=body), self.assertRaises(client.OsirionApiError, msg=body):
+                client.list_tournaments()
+        for body in (b"{}", b'{"tournaments": []}', b' { "success" : true , "tournaments" : [ ] } \n'):
+            with mock.patch.object(client, "_get", return_value=body):
+                self.assertEqual(client.list_tournaments(), [])
+
+    def test_allocator_setting_is_harmless_where_it_does_not_apply(self):
+        from app.core import malloc_tuning
+
+        self.assertIsInstance(malloc_tuning.return_big_blocks(), bool)
+        with mock.patch.object(malloc_tuning.ctypes, "CDLL", side_effect=OSError):
+            self.assertFalse(malloc_tuning.return_big_blocks())
 
 
 if __name__ == "__main__":
