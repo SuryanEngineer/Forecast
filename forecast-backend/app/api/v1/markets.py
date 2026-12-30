@@ -13,7 +13,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.ttl_cache import cached_call
+from app.core.ttl_cache import cached_call, cached_db_call
 from app.db.session import get_db
 from app.models.order import OrderSide
 from app.models.player import Player
@@ -52,9 +52,9 @@ def list_markets(
     if sort not in _VALID_SORTS:
         sort = "market_cap"
 
-    def build() -> PaginatedMarketSnapshotResponse:
+    def build(session: Session) -> PaginatedMarketSnapshotResponse:
         items, total = market_data_service.list_market_snapshots_page(
-            db, page=page, page_size=page_size, sort=sort, search=search
+            session, page=page, page_size=page_size, sort=sort, search=search
         )
         return PaginatedMarketSnapshotResponse(
             items=items,
@@ -65,7 +65,8 @@ def list_markets(
         )
 
     # Everyone polling the market list shares one result for a few seconds instead of each running the queries.
-    return cached_call(("markets", page, page_size, sort, (search or "").strip().lower()), 5, build)
+    # Once a page is known, visitors always get it at once and it is refreshed behind them.
+    return cached_db_call(("markets", page, page_size, sort, (search or "").strip().lower()), 5, db, build)
 
 
 @router.get("/summary", response_model=MarketSummaryResponse)
@@ -74,7 +75,7 @@ def get_markets_summary(db: Session = Depends(get_db)) -> MarketSummaryResponse:
     aggregates over every active player, not by summing whatever single
     page of GET /markets the frontend happens to have loaded (which, now
     that the roster is paginated, would only reflect one page's worth)."""
-    return cached_call(("markets-summary",), 15, lambda: MarketSummaryResponse(**market_data_service.get_market_summary(db)))
+    return cached_db_call(("markets-summary",), 15, db, lambda session: MarketSummaryResponse(**market_data_service.get_market_summary(session)))
 
 
 @router.get("/benchmark")

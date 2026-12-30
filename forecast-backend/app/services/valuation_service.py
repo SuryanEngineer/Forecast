@@ -19,6 +19,7 @@ import time
 from sqlalchemy import and_, func
 from sqlalchemy.orm import Session
 
+from app.core.ttl_cache import cached_call
 from app.engine import market_policy as mp
 from app.models.order import Order, OrderKind, OrderSide, OrderStatus
 from app.models.player import Player, PriceSnapshot
@@ -105,11 +106,18 @@ class Valuer:
         for pid, price, qty in bq.all():
             bids.setdefault(pid, []).append((price, int(qty)))
         self.bids = {pid: sorted(levels, key=lambda r: r[0], reverse=True) for pid, levels in bids.items()}
+        # Everything above is a fixed snapshot, so each player's quotes are worked out once and reused.
+        self._quote_refs_memo: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
+        self._one_share_memo: dict[uuid.UUID, tuple[Decimal, Decimal]] = {}
 
     def _quote_refs(self, pid: uuid.UUID) -> tuple[Decimal, Decimal]:
         """Where the House's BUY and SELL sides start (see market_policy.house_quote_refs)."""
-        bid, ask = self.quotes.get(pid, (None, None))
-        return mp.house_quote_refs(self.ref[pid], bid, ask, self.last_trade.get(pid), self.house_fraction.get(pid))
+        refs = self._quote_refs_memo.get(pid)
+        if refs is None:
+            bid, ask = self.quotes.get(pid, (None, None))
+            refs = mp.house_quote_refs(self.ref[pid], bid, ask, self.last_trade.get(pid), self.house_fraction.get(pid))
+            self._quote_refs_memo[pid] = refs
+        return refs
 
     def reference(self, pid: uuid.UUID) -> Decimal:
         return self.ref.get(pid, ZERO)
@@ -127,6 +135,8 @@ class Valuer:
 
     def buy_sell(self, pid: uuid.UUID, qty: int = 1) -> tuple[Decimal, Decimal]:
         """Per-share price to BUY and to SELL `qty` shares right now (real best quote vs the House, whichever is better)."""
+        if qty == 1 and pid in self._one_share_memo:
+            return self._one_share_memo[pid]
         ref = self.ref.get(pid)
         if ref is None:
             return ZERO, ZERO
@@ -139,7 +149,10 @@ class Valuer:
             buy = min(buy, ask)
         if bid is not None:
             sell = max(sell, min(bid, ref))
-        return buy.quantize(Decimal("0.01")), sell.quantize(Decimal("0.01"))
+        result = buy.quantize(Decimal("0.01")), sell.quantize(Decimal("0.01"))
+        if qty == 1:
+            self._one_share_memo[pid] = result
+        return result
 
     def value(self, pid: uuid.UUID, qty: int) -> Decimal:
         """What quick-selling `qty` shares would pay right now."""
@@ -157,6 +170,16 @@ class Valuer:
         if qty <= 0 or listed <= 0:
             return Decimal("1")
         return self.value(pid, qty) / (listed * qty)
+
+
+SHARED_VALUER_SECONDS = 8.0
+
+
+def shared_valuer(db: Session) -> Valuer:
+    """One whole-market Valuer shared by the public pages (market list, totals, leaderboard), which each used to load every
+    price, quote and bid for themselves. A few seconds old at most when recomputed: display only, never for settling orders,
+    seasons or daily snapshots."""
+    return cached_call(("valuer-all",), SHARED_VALUER_SECONDS, lambda: Valuer(db))
 
 
 def listed_prices(db: Session, player_ids: list[uuid.UUID] | None = None) -> dict[uuid.UUID, Decimal]:
