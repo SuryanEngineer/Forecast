@@ -95,6 +95,20 @@ def cached_db_call(key: Hashable, seconds: float, db: Any, compute: Callable[[An
     return hit[1]
 
 
+def refresh_if_old(key: Hashable, seconds: float, compute: Callable[[Any], Any], older_than: float) -> bool:
+    """Rebuilds a cached_db_call page in the calling thread when it is missing or was built more than `older_than` seconds ago.
+    Returns whether it rebuilt it. Visitors keep getting the previous copy meanwhile."""
+    with _lock:
+        hit = _store.get(key)
+        if hit is not None and time.monotonic() - (hit[0] - seconds) < older_than:
+            return False
+        if key in _inflight:
+            return False  # somebody is already building it
+        _inflight[key] = threading.Event()
+    _refresh(key, seconds, compute)
+    return True
+
+
 def _finish(key: Hashable) -> None:
     with _lock:
         ev = _inflight.pop(key, None)

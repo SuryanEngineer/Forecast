@@ -51,6 +51,14 @@ def list_markets(
     anything else runs."""
     if sort not in _VALID_SORTS:
         sort = "market_cap"
+    # Everyone polling the market list shares one result for a few seconds instead of each running the queries.
+    # Once a page is known, visitors always get it at once and it is refreshed behind them.
+    key, seconds, build = list_page(page, page_size, sort, search)
+    return cached_db_call(key, seconds, db, build)
+
+
+def list_page(page: int, page_size: int, sort: str, search: str | None = None) -> tuple:
+    """(cache key, seconds, builder) of one page of the market list."""
 
     def build(session: Session) -> PaginatedMarketSnapshotResponse:
         items, total = market_data_service.list_market_snapshots_page(
@@ -64,9 +72,14 @@ def list_markets(
             total_pages=max(1, -(-total // page_size)),
         )
 
-    # Everyone polling the market list shares one result for a few seconds instead of each running the queries.
-    # Once a page is known, visitors always get it at once and it is refreshed behind them.
-    return cached_db_call(("markets", page, page_size, sort, (search or "").strip().lower()), 5, db, build)
+    return ("markets", page, page_size, sort, (search or "").strip().lower()), 5, build
+
+
+def _build_summary(session: Session) -> MarketSummaryResponse:
+    return MarketSummaryResponse(**market_data_service.get_market_summary(session))
+
+
+SUMMARY_PAGE = (("markets-summary",), 15, _build_summary)
 
 
 @router.get("/summary", response_model=MarketSummaryResponse)
@@ -75,7 +88,8 @@ def get_markets_summary(db: Session = Depends(get_db)) -> MarketSummaryResponse:
     aggregates over every active player, not by summing whatever single
     page of GET /markets the frontend happens to have loaded (which, now
     that the roster is paginated, would only reflect one page's worth)."""
-    return cached_db_call(("markets-summary",), 15, db, lambda session: MarketSummaryResponse(**market_data_service.get_market_summary(session)))
+    key, seconds, build = SUMMARY_PAGE
+    return cached_db_call(key, seconds, db, build)
 
 
 @router.get("/benchmark")

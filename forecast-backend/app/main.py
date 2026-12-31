@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
-from app.api.v1 import account, admin, auctions, auth, dividends, leaderboard, markets, notifications, orders, players, stats, tournaments, treasury, wallet, ws
+from app.api.v1 import account, admin, auctions, auth, dividends, first_visit, leaderboard, markets, notifications, orders, players, stats, tournaments, treasury, wallet, ws
 from app.core import perf
 from app.core.config import settings
 from app.core.malloc_tuning import return_big_blocks
@@ -181,6 +181,10 @@ async def _maintenance_loop() -> None:
             await asyncio.to_thread(_run_one_maintenance_pass)
         except Exception:
             maintenance_logger.exception("Maintenance pass failed -- will retry next interval.")
+        try:
+            await asyncio.to_thread(first_visit.keep_pages_ready)
+        except Exception:
+            maintenance_logger.exception("Keeping the first pages ready failed -- will retry next interval.")
         await asyncio.sleep(60)
 
 

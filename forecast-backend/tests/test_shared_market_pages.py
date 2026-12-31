@@ -153,6 +153,40 @@ class SharedMarketPages(unittest.TestCase):
         with mock.patch.object(ttl_cache, "_PAGE_MAX_AGE", 0.0):
             self.assertEqual(ttl_cache.cached_db_call(KEY, 60, self.db, lambda _s: "new"), "new")
 
+    def test_first_visit_finds_every_page_ready(self):
+        from fastapi.testclient import TestClient
+
+        from app.api.v1 import first_visit
+
+        self.assertEqual(first_visit.keep_pages_ready(), len(first_visit._PAGES))
+        self.assertEqual(first_visit.keep_pages_ready(), 0)  # still young: nothing to do
+        api = "/api/v1/markets"
+        wanted = [f"{api}/summary", "/api/v1/leaderboard"] + [
+            f"{api}?page=1&page_size={size}&sort={sort}" for size, sort in ((5, "price_desc"), (60, "price_desc"), (4, "price_desc"), (5, "gainers"), (5, "losers"))]
+        client = TestClient(app.main.app)
+        never = AssertionError("a visitor had to wait for a rebuild")
+        with mock.patch.object(ttl_cache, "cached_call", side_effect=never):
+            ready = [client.get(url) for url in wanted]
+        self.assertEqual({r.status_code for r in ready}, {200})
+        for key, _s, _b in first_visit._PAGES:
+            _wait_idle(key)
+        ttl_cache.clear()
+        for url, r in zip(wanted, ready):
+            self.assertEqual(client.get(url).json(), r.json(), url)
+
+    def test_only_old_pages_are_rebuilt(self):
+        built = []
+
+        def build(_s):
+            built.append(1)
+            return len(built)
+
+        self.assertTrue(ttl_cache.refresh_if_old(KEY, 5, build, 100))
+        self.assertFalse(ttl_cache.refresh_if_old(KEY, 5, build, 100))
+        with mock.patch.object(ttl_cache.time, "monotonic", return_value=time.monotonic() + 101):
+            self.assertTrue(ttl_cache.refresh_if_old(KEY, 5, build, 100))
+        self.assertEqual(ttl_cache.cached_db_call(KEY, 5, self.db, build), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
