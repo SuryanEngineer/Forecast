@@ -16,7 +16,13 @@ router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])
 @router.get("", response_model=list[LeaderboardEntryResponse])
 def get_leaderboard(limit: int = 100, db: Session = Depends(get_db)) -> list[LeaderboardEntryResponse]:
     n = min(limit, 500)
-    return cached_db_call(("leaderboard", n), 10, db, lambda session: leaderboard_service.compute_leaderboard(session, limit=n))
+    key, seconds, build = leaderboard_page(n)
+    return cached_db_call(key, seconds, db, build)
+
+
+def leaderboard_page(n: int = 100) -> tuple:
+    """(cache key, seconds, builder) of the top `n`."""
+    return ("leaderboard", n), 10, lambda session: leaderboard_service.compute_leaderboard(session, limit=n)
 
 
 @router.get("/{user_id}")
